@@ -387,7 +387,7 @@ test('English-only external recipe details are translated before displaying a ca
     }) } }] };
     const messages = args.messages;
     if (messages.at(-1).role === 'tool') return { choices: [{ message: { content: JSON.stringify({
-      recipeId: '801', title: 'Chicken stew', ingredientNames: ['Chicken breast', 'Onion'], steps: ['Cut the chicken.', 'Cook it thoroughly with onion.'],
+      recipeId: '801', title: 'Chicken stew (рагу)', ingredientNames: ['Chicken breast — курица', 'Onion — лук'], steps: ['Cut the chicken. Нарежь курицу.', 'Cook it thoroughly with onion. Туши до готовности.'],
     }) } }] };
     return { choices: [{ message: { tool_calls: [{ id: 'tool', type: 'function',
       function: { name: 'search_recipes', arguments: '{"query":"chicken stew"}' } }] } }] };

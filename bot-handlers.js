@@ -216,7 +216,8 @@ export function registerBotHandlers(bot, { llm, model, memory, kitchen, access }
           let title = translated(selection.title);
           let names = selection.ingredientNames;
           let translatedSteps = Array.isArray(selection.steps) ? selection.steps.map(translated).filter(Boolean) : [];
-          const isRussian = (value) => typeof value === 'string' && /\p{Script=Cyrillic}/u.test(value);
+          const isRussian = (value) => typeof value === 'string' && /\p{Script=Cyrillic}/u.test(value) &&
+            !/\p{Script=Latin}/u.test(value);
           const ingredientNames = () => selectedRecipe.ingredients.map((item, index) =>
             localizeIngredient(item, Array.isArray(names) ? translated(names[index]) : '').name);
           const translationComplete = () => isRussian(title) && ingredientNames().every((name) =>
