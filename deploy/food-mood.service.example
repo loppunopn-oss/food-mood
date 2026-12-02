@@ -1,0 +1,27 @@
+[Unit]
+Description=FOOD MOOD Telegram AI assistant
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=food-mood
+Group=food-mood
+WorkingDirectory=/opt/food-mood
+EnvironmentFile=/etc/food-mood/food-mood.env
+Environment=NODE_ENV=production
+Environment=MEMORY_FILE_PATH=/var/lib/food-mood/memory.jsonl
+ExecStart=/usr/bin/node /opt/food-mood/bot.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+StateDirectory=food-mood
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

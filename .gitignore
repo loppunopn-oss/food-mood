@@ -3,4 +3,9 @@ node_modules/
 .env.*
 !.env.example
 memory.jsonl*
+access.json*
 npm-debug.log*
+AGENTS.md
+.ssh/
+*.pem
+*.key

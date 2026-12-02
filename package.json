@@ -5,7 +5,10 @@
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js",
-    "test": "node --check bot.js && node --check my-mcp-server.js && node --test"
+    "test": "node --check bot.js && node --check my-mcp-server.js && node --test --test-isolation=none --test-concurrency=1"
+  },
+  "engines": {
+    "node": ">=24"
   },
   "keywords": [],
   "author": "",

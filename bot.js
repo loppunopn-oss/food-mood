@@ -4,8 +4,9 @@ import OpenAI from 'openai';
 import { registerBotHandlers } from './bot-handlers.js';
 import { createPreferenceMemory } from './memory.js';
 import { createKitchenMcp } from './kitchen-mcp.js';
+import { createAccessControl } from './access-control.js';
 
-const requiredVariables = ['TELEGRAM_BOT_TOKEN', 'OPENROUTER_API_KEY', 'MODEL'];
+const requiredVariables = ['TELEGRAM_BOT_TOKEN', 'LLM_API_KEY', 'LLM_BASE_URL', 'MODEL', 'OWNER_TELEGRAM_ID'];
 const missingVariables = requiredVariables.filter((name) => !process.env[name]?.trim());
 
 if (missingVariables.length) {
@@ -14,16 +15,17 @@ if (missingVariables.length) {
 }
 
 const bot = new Bot(process.env.TELEGRAM_BOT_TOKEN.trim());
-const openRouter = new OpenAI({
-  apiKey: process.env.OPENROUTER_API_KEY.trim(),
-  baseURL: 'https://openrouter.ai/api/v1',
+const llm = new OpenAI({
+  apiKey: process.env.LLM_API_KEY.trim(),
+  baseURL: process.env.LLM_BASE_URL.trim(),
   timeout: 45_000,
   maxRetries: 0,
 });
 const model = process.env.MODEL.trim();
 const memory = createPreferenceMemory();
 const kitchen = createKitchenMcp();
-registerBotHandlers(bot, { openRouter, model, memory, kitchen });
+const access = createAccessControl();
+registerBotHandlers(bot, { llm, model, memory, kitchen, access });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {

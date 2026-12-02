@@ -44,7 +44,9 @@ export const memoryTools = [
   },
 ];
 
-export function createPreferenceMemory({ filePath = defaultMemoryFile } = {}) {
+export function createPreferenceMemory({
+  filePath = process.env.MEMORY_FILE_PATH || defaultMemoryFile,
+} = {}) {
   const memoryFile = resolve(projectDir, filePath);
   let connection;
   let closed = false;

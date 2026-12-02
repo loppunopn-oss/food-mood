@@ -53,6 +53,7 @@ export function createKitchenMcp() {
   }
 
   async function execute(call) {
+    const started = performance.now();
     let args;
     try {
       args = JSON.parse(call.function.arguments);
@@ -71,12 +72,14 @@ export function createKitchenMcp() {
       }
       console.log(`Вызов инструмента: ${name}`);
       const result = await client.callTool({ name, arguments: args }, undefined, requestOptions);
+      console.info(`timing mcp.kitchen.${name} ${Math.round(performance.now() - started)}ms`);
       if (result.isError) {
         return { status: 'invalid_arguments', message: 'Проверьте аргументы и допустимость числовых значений.' };
       }
       if (!result.structuredContent) throw new Error('Отсутствует результат расчёта');
       return { status: 'ok', data: result.structuredContent };
     } catch {
+      console.info(`timing mcp.kitchen.${call.function?.name ?? 'unknown'} ${Math.round(performance.now() - started)}ms`);
       console.error('Ошибка вызова кулинарного инструмента MCP.');
       return { status: 'unavailable', message: 'Кулинарный инструмент временно недоступен.' };
     }

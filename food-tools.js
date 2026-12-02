@@ -1,10 +1,38 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { searchLocalRecipes } from './recipe-catalog.js';
+
 const mealDb = 'https://www.themealdb.com/api/json/v1/';
 const productApi = 'https://world.openfoodfacts.org/api/v2/product/';
-const productFields = 'product_name_ru,product_name,ingredients_text_ru,ingredients_text,nutriments,allergens,allergens_tags';
+const productFields = [
+  'product_name_ru', 'product_name', 'ingredients_text_ru', 'ingredients_text',
+  'nutriments.energy-kcal_100g', 'nutriments.energy-kj_100g', 'nutriments.proteins_100g',
+  'nutriments.fat_100g', 'nutriments.carbohydrates_100g', 'allergens', 'allergens_tags',
+].join(',');
+const temporaryProductErrors = new Set([
+  'EAI_AGAIN', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+const recipeSearchCache = new Map();
+const nativeFetch = globalThis.fetch;
+const recipeSearchTtlMs = 5 * 60_000;
+const recipeAliases = new Map([
+  ['борщ', ['borscht', 'borsch']], ['борщ украинский', ['ukrainian borscht', 'borscht']],
+  ['сырники', ['syrniki', 'russian cheese pancakes']], ['блины', ['blini', 'russian pancakes']],
+  ['пельмени', ['pelmeni', 'russian dumplings']], ['котлеты', ['russian meat patties', 'meatballs']],
+  ['оливье', ['olivye', 'russian salad']], ['винегрет', ['vinaigrette salad']],
+  ['плов', ['pilaf', 'plov']], ['шашлык', ['shashlik', 'kebab']],
+  ['паста карбонара', ['spaghetti carbonara', 'carbonara']], ['карбонара', ['spaghetti carbonara', 'carbonara']],
+  ['цезарь', ['caesar salad', 'caesar']], ['греческий салат', ['greek salad']],
+  ['бефстроганов', ['beef stroganoff', 'stroganoff']], ['гуляш', ['goulash']],
+  ['пицца', ['pizza']], ['паста', ['pasta']], ['ризотто', ['risotto']],
+  ['чизкейк', ['cheesecake']], ['яблочный пирог', ['apple pie']],
+  ['chicken soup', ['chicken soup']], ['chicken kiev', ['kyiv chicken', 'chicken kiev']],
+  ['beef stroganoff', ['beef stroganoff', 'бефстроганов']], ['borscht', ['borscht', 'борщ']],
+  ['syrniki', ['syrniki', 'сырники']], ['pelmeni', ['pelmeni', 'пельмени']],
+]);
 
-async function fetchJson(url, { headers, allowNotFound = false } = {}) {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(8_000) });
-  if (allowNotFound && response.status === 404) return null;
+async function fetchJson(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(8_000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
@@ -39,6 +67,7 @@ function recipe(meal) {
   return {
     id: meal.idMeal,
     name: presentText(meal.strMeal),
+    category: presentText(meal.strCategory),
     ingredients,
     instructions: presentText(meal.strInstructions),
     photo: webLink(meal.strMealThumb),
@@ -46,9 +75,29 @@ function recipe(meal) {
   };
 }
 
-async function searchRecipes(query) {
-  const meals = await getMeals('search.php', 's', query);
-  return meals.slice(0, 5).map(recipe);
+async function searchRecipes(query, excluded) {
+  const normalized = query.toLocaleLowerCase('ru').replace(/[ё]/gu, 'е').trim();
+  const aliases = recipeAliases.get(normalized) ?? [];
+  const variants = [...new Set([query, ...aliases])].slice(0, 4);
+  const results = await Promise.allSettled(variants.map(async (term) => {
+    const key = term.toLocaleLowerCase('en').trim();
+    const cacheEnabled = globalThis.fetch === nativeFetch;
+    const cached = cacheEnabled ? recipeSearchCache.get(key) : undefined;
+    if (cached && cached.expires > Date.now()) return cached.meals;
+    const meals = await getMeals('search.php', 's', term);
+    if (cacheEnabled) {
+      recipeSearchCache.set(key, { meals, expires: Date.now() + recipeSearchTtlMs });
+      if (recipeSearchCache.size > 200) recipeSearchCache.delete(recipeSearchCache.keys().next().value);
+    }
+    return meals;
+  }));
+  const meals = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  if (!meals.length) {
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+  const unique = [...new Map(meals.map((meal) => [String(meal.idMeal), meal])).values()];
+  return unique.filter((meal) => !excluded.includes(String(meal.idMeal))).slice(0, 5).map(recipe);
 }
 
 async function getRecipeDetails(id) {
@@ -56,9 +105,10 @@ async function getRecipeDetails(id) {
   return meal ? recipe(meal) : null;
 }
 
-async function findByIngredient(ingredient) {
-  const meals = await getMeals('filter.php', 'i', ingredient.toLowerCase().replace(/\s+/g, '_'));
-  const details = await Promise.allSettled(meals.slice(0, 3).map((meal) => getRecipeDetails(meal.idMeal)));
+async function findByFilter(parameter, value, excluded) {
+  const meals = await getMeals('filter.php', parameter, value);
+  const candidates = meals.filter((meal) => !excluded.includes(String(meal.idMeal))).slice(0, 3);
+  const details = await Promise.allSettled(candidates.map((meal) => getRecipeDetails(meal.idMeal)));
   const recipes = details.flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : []);
   const failure = details.find((result) => result.status === 'rejected');
   if (!recipes.length && failure) throw failure.reason;
@@ -69,17 +119,52 @@ function nutrient(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-async function getProductInfo(barcode) {
+async function fetchProduct(barcode) {
   const url = new URL(`${barcode}.json`, productApi);
   url.searchParams.set('fields', productFields);
-  const contact = process.env.FOOD_MOOD_CONTACT_EMAIL?.trim();
-  const data = await fetchJson(url, {
-    headers: { 'User-Agent': `FOOD-MOOD/1.0 (${contact || 'Telegram culinary assistant'})` },
-    allowNotFound: true,
-  });
-  if (data === null || data.status === 0) return null;
-  const product = data.product;
-  if (!product || typeof product !== 'object') throw new Error('Некорректный ответ Open Food Facts');
+  const email = process.env.FOOD_MOOD_CONTACT_EMAIL?.trim();
+  const contact = /^[\x21-\x7e]+@[\x21-\x7e]+$/u.test(email ?? '')
+    ? email
+    : 'https://github.com/loppunopn-oss/food-mood';
+  const headers = { 'User-Agent': `FOOD-MOOD/1.0 (${contact})` };
+
+  for (let attempt = 1; ; attempt++) {
+    const started = performance.now();
+    const signal = AbortSignal.timeout(20_000);
+    let response;
+    try {
+      response = await fetch(url, { headers, signal });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('HTTP error');
+      const data = await response.json();
+      if (data?.status === 0) return null;
+      if (!data?.product || typeof data.product !== 'object' || Array.isArray(data.product)) {
+        throw new Error('Invalid product response');
+      }
+      return data.product;
+    } catch (error) {
+      const code = error.cause?.code;
+      const timedOut = signal.aborted || error.name === 'TimeoutError';
+      const httpError = response && !response.ok;
+      // HTTP responses may reflect API rate limits, including 503 during global throttling.
+      const retry = attempt === 1 && !httpError && (timedOut || temporaryProductErrors.has(code));
+      console.warn('Open Food Facts request failed', {
+        attempt,
+        elapsedMs: Math.round(performance.now() - started),
+        status: response?.status,
+        reason: httpError ? 'http_error' : timedOut ? 'timeout' : response ? 'invalid_or_unreadable_body' : 'connection_error',
+        code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/u.test(code) ? code : undefined,
+        retry,
+      });
+      if (!retry) throw signal.reason ?? error;
+      await delay(2_000 + Math.random() * 500);
+    }
+  }
+}
+
+async function getProductInfo(barcode) {
+  const product = await fetchProduct(barcode);
+  if (!product) return null;
   const nutrients = product.nutriments ?? {};
   return {
     barcode,
@@ -101,6 +186,14 @@ async function getProductInfo(barcode) {
 }
 
 const definitions = {
+  search_local_recipes: {
+    description: 'Сначала ищи рецепт во внутреннем проверенном локальном каталоге FOOD MOOD по названию, синонимам и опечаткам. Для рецептов из каталога верни точный ID.',
+    parameter: 'query',
+    schema: { type: 'string', minLength: 1, maxLength: 160 },
+    run: (query, excluded) => searchLocalRecipes(query, { limit: 5 })
+      .filter((item) => !excluded.includes(String(item.id)))
+      .map(({ localMatchScore, localProductHits, localNameMatch, ...item }) => ({ ...item, local: true })),
+  },
   search_recipes: {
     description: 'Поиск полных рецептов TheMealDB по названию блюда на английском. До пяти результатов.',
     parameter: 'query',
@@ -111,7 +204,13 @@ const definitions = {
     description: 'Поиск полных рецептов TheMealDB по одному основному ингредиенту на английском. До трёх результатов.',
     parameter: 'ingredient',
     schema: { type: 'string', minLength: 1, maxLength: 100 },
-    run: findByIngredient,
+    run: (ingredient, excluded) => findByFilter('i', ingredient.toLowerCase().replace(/\s+/g, '_'), excluded),
+  },
+  find_by_category: {
+    description: 'Поиск альтернативных рецептов TheMealDB по категории на английском, например Seafood, Pasta, Dessert. До трёх результатов.',
+    parameter: 'category',
+    schema: { type: 'string', minLength: 1, maxLength: 100 },
+    run: (category, excluded) => findByFilter('c', category, excluded),
   },
   get_recipe_details: {
     description: 'Полный рецепт TheMealDB по ID блюда из результатов поиска.',
@@ -141,7 +240,7 @@ export const foodTools = Object.entries(definitions).map(([name, { description, 
   },
 }));
 
-export async function executeFoodTool(call) {
+export async function executeFoodTool(call, excluded = []) {
   const name = call.function?.name;
   if (call.type !== 'function' || !Object.hasOwn(definitions, name)) {
     return { status: 'invalid_arguments', message: 'Неизвестный инструмент.' };
@@ -162,12 +261,17 @@ export async function executeFoodTool(call) {
     return { status: 'invalid_arguments', message: `Проверь параметр ${parameter}.` };
   }
 
+  const started = performance.now();
   try {
-    const data = await run(value);
+    const result = await run(value, excluded);
+    console.info(`timing external_api.${name} ${Math.round(performance.now() - started)}ms`);
+    const data = Array.isArray(result) ? result.filter((item) => !excluded.includes(String(item.id))) :
+      excluded.includes(String(result?.id)) ? null : result;
     return data === null || (Array.isArray(data) && data.length === 0)
       ? { status: 'not_found' }
       : { status: 'ok', data };
   } catch (error) {
+    console.info(`timing external_api.${name} ${Math.round(performance.now() - started)}ms`);
     return {
       status: 'unavailable',
       message: error.name === 'TimeoutError'
